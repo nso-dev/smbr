@@ -1,0 +1,33 @@
+# ROMs and anything derived from them: never committed
+*.nes
+*.nes.*
+*.fds
+*.sav
+*.state
+*.chr
+*.prg
+rom-dump/
+ref-traces/
+
+# user-supplied disassembly (fetched, not committed)
+third_party/
+smbdis.asm
+
+# build output
+build/
+out/
+*.o
+*.a
+*.so
+*.so.*
+*.d
+/smbr
+/smbr-test
+compile_commands.json
+
+# editors / OS
+.cache/
+.vscode/
+.idea/
+*.swp
+.DS_Store
