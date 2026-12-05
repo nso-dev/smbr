@@ -1,6 +1,7 @@
 /* nobuild.c — one-file build for smbr.
    cc -o nobuild nobuild.c && ./nobuild
    Same shape as Jefferson's cfl nobuild: rebuild yourself, then CMD(). */
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
@@ -274,19 +275,137 @@ static int run_ok(char *const *argv)
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+static const char *g_rom;
+static int g_player_built;
+
+static void verify_rom(const char *path)
+{
+    char *link[8];
+    char *run[4];
+    ensure_dir("build");
+    compile_one("core/sha1.c", "build/sha1.o", 0);
+    compile_one("tools/romsha.c", "build/romsha.o", 0);
+    link[0] = (char *)cc();
+    link[1] = "-o";
+    link[2] = "build/romsha";
+    link[3] = "build/romsha.o";
+    link[4] = "build/sha1.o";
+    link[5] = NULL;
+    cmd(link);
+    run[0] = "build/romsha";
+    run[1] = (char *)path;
+    run[2] = NULL;
+    if (!run_ok(run))
+        panic("need Super Mario Bros. (World) PRG0, 40976 bytes");
+}
+
+static char g_rom_buf[512];
+
+static void use_rom(const char *path, int must)
+{
+    char resolved[512];
+    if (!path || !path[0]) {
+        if (must)
+            panic("pass the ROM once: ./nobuild /path/to/game.nes");
+        return;
+    }
+    if (!realpath(path, resolved)) {
+        if (must)
+            panic("cannot find ROM %s", path);
+        info("remembered ROM is gone (%s); pass the path again", path);
+        return;
+    }
+    verify_rom(resolved);
+    memcpy(g_rom_buf, resolved, strlen(resolved) + 1);
+    g_rom = g_rom_buf;
+    if (must) {
+        FILE *f = fopen(".smbr-rom", "w");
+        if (!f)
+            panic("cannot remember ROM path");
+        fprintf(f, "%s\n", resolved);
+        fclose(f);
+    }
+}
+
+static int saved_rom(char *dst, size_t n)
+{
+    FILE *f = fopen(".smbr-rom", "r");
+    size_t len;
+    if (!f)
+        return 0;
+    if (!fgets(dst, (int)n, f)) {
+        fclose(f);
+        return 0;
+    }
+    fclose(f);
+    len = strlen(dst);
+    if (len && dst[len - 1] == '\n')
+        dst[len - 1] = 0;
+    return dst[0] != 0;
+}
+
+static void embed_rom(void)
+{
+    FILE *in;
+    FILE *out;
+    int b;
+    int col = 0;
+    unsigned int n = 0;
+    in = fopen(g_rom, "rb");
+    if (!in)
+        panic("cannot read ROM %s", g_rom);
+    out = fopen("build/embedded_rom.c", "w");
+    if (!out)
+        panic("cannot write build/embedded_rom.c");
+    fputs("/* Baked by nobuild from the ROM passed on the first build. */\n", out);
+    fputs("const unsigned char smb_embedded_rom[] = {\n", out);
+    while ((b = fgetc(in)) != EOF) {
+        fprintf(out, "0x%02x,", b);
+        n++;
+        if (++col == 16) {
+            fputc('\n', out);
+            col = 0;
+        }
+    }
+    if (col)
+        fputc('\n', out);
+    fprintf(out, "};\nconst unsigned int smb_embedded_rom_len = %u;\n", n);
+    fclose(in);
+    fclose(out);
+}
+
 static void build_player(void)
 {
-    char *libs[8];
+    char *av[24];
     int n = 0;
+    if (!g_rom) {
+        info("pass the ROM once: ./nobuild /path/to/Super\\ Mario\\ Bros.\\ \\(World\\).nes");
+        return;
+    }
     if (!raylib_header())
-        panic("raylib.h not found; ./nobuild builds build/smbr and needs raylib");
+        panic("raylib.h not found; ./nobuild builds ./smbr and needs raylib");
     build_core();
-    libs[n++] = "-lraylib";
-    libs[n++] = "-lm";
-    libs[n++] = "-ldl";
-    libs[n++] = "-lpthread";
-    libs[n++] = NULL;
-    link_with("build/smbr", "frontend/main.c", 0, libs);
+    embed_rom();
+    compile_one("build/embedded_rom.c", "build/embedded_rom.o", 0);
+    compile_one("frontend/main.c", "build/main.o", 0);
+    av[n++] = (char *)cc();
+    av[n++] = "-o";
+    av[n++] = "smbr";
+    av[n++] = "build/main.o";
+    av[n++] = "build/embedded_rom.o";
+    av[n++] = "build/sha1.o";
+    av[n++] = "build/ppu.o";
+    av[n++] = "build/apu.o";
+    av[n++] = "build/smb.o";
+    av[n++] = "build/state.o";
+    av[n++] = "build/smb_code.o";
+    av[n++] = "-lraylib";
+    av[n++] = "-lm";
+    av[n++] = "-ldl";
+    av[n++] = "-lpthread";
+    av[n++] = NULL;
+    cmd(av);
+    g_player_built = 1;
 }
 
 static void build_game(void)
@@ -388,7 +507,7 @@ static void check(void)
         }
     }
     if (failed) {
-        info("%d check(s) failed; build/libsmbrmod.so and build/smbr were still built", failed);
+        info("%d check(s) failed; build/libsmbrmod.so and ./smbr were still built", failed);
         exit(1);
     }
     info("check passed");
@@ -402,20 +521,40 @@ static void wipe(void)
 
 static void usage(const char *argv0)
 {
-    printf("usage: %s [check|clean]\n", argv0);
-    printf("  (no args)  build build/libsmbrmod.so and build/smbr\n");
+    printf("usage: %s [path.nes|check|clean]\n", argv0);
+    printf("  path.nes   first build only: bake that ROM into ./smbr\n");
+    printf("  (no args)  rebuild build/libsmbrmod.so and ./smbr\n");
     printf("  check      build those, then run tests (a failure leaves the binaries)\n");
-    printf("  clean      remove build/\n");
+    printf("  clean      remove build/ (the remembered ROM path stays)\n");
+}
+
+static int is_command(const char *s)
+{
+    return strcmp(s, "build") == 0 || strcmp(s, "check") == 0 ||
+           strcmp(s, "clean") == 0 || strcmp(s, "-h") == 0 ||
+           strcmp(s, "help") == 0;
 }
 
 int main(int argc, char **argv)
 {
     const char *arg;
+    const char *given = NULL;
+    char saved[512];
     rebuild_self(argc, argv);
-    arg = argc < 2 ? "build" : argv[1];
-    if (strcmp(arg, "build") == 0)
+    if (argc >= 2 && !is_command(argv[1]))
+        given = argv[1];
+    arg = (argc < 2 || given) ? "build" : argv[1];
+    if (given)
+        use_rom(given, 1);
+    else if (getenv("SMBR_ROM") && getenv("SMBR_ROM")[0])
+        use_rom(getenv("SMBR_ROM"), 1);
+    else if (saved_rom(saved, sizeof saved))
+        use_rom(saved, 0);
+    if (strcmp(arg, "build") == 0) {
         build_game_only();
-    else if (strcmp(arg, "check") == 0)
+        if (!g_player_built)
+            return 1;
+    } else if (strcmp(arg, "check") == 0)
         check();
     else if (strcmp(arg, "clean") == 0)
         wipe();

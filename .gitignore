@@ -13,6 +13,9 @@ ref-traces/
 third_party/
 smbdis.asm
 
+# path remembered by the first ./nobuild /path/to/game.nes
+.smbr-rom
+
 # build output
 build/
 /nobuild

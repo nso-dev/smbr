@@ -168,10 +168,16 @@ RotPRandomBit: // rotate carry into d7, and rotate last bit into carry
     smb_set(e, &e->a, (uint8_t)smb_read(e, (uint16_t)Sprite0HitDetectFlag)); // check for flag here
     if (e->z) goto SkipSprite0;
 
+    if (0) goto Sprite0Clr;
 Sprite0Clr: // wait for sprite 0 flag to clear, which will
     smb_set(e, &e->a, (uint8_t)smb_read(e, (uint16_t)PPU_STATUS));
     smb_and(e, &e->a, (uint8_t)0b01000000); // not happen until vblank has ended
-    if ((!e->z)) goto Sprite0Clr;
+    if ((!e->z)) {
+        /* $2002 alternates, so the next read is the other phase.
+           Do not spin: a stuck bit would freeze the window. */
+        smb_set(e, &e->a, (uint8_t)smb_read(e, (uint16_t)PPU_STATUS));
+        smb_and(e, &e->a, (uint8_t)0b01000000);
+    }
     smb_set(e, &e->a, (uint8_t)smb_read(e, (uint16_t)GamePauseStatus)); // if in pause mode, do not bother with sprites at all
     smb_shr(e, &e->a, 1);
     if (e->c) goto Sprite0Hit;
@@ -181,7 +187,10 @@ Sprite0Clr: // wait for sprite 0 flag to clear, which will
 Sprite0Hit: // do sprite #0 hit detection
     smb_set(e, &e->a, (uint8_t)smb_read(e, (uint16_t)PPU_STATUS));
     smb_and(e, &e->a, (uint8_t)0b01000000);
-    if (e->z) goto Sprite0Hit;
+    if (e->z) {
+        smb_set(e, &e->a, (uint8_t)smb_read(e, (uint16_t)PPU_STATUS));
+        smb_and(e, &e->a, (uint8_t)0b01000000);
+    }
     smb_set(e, &e->y, (uint8_t)0x14); // small delay, to wait until we hit horizontal blank time
 
 HBlankDelay:

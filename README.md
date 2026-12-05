@@ -17,20 +17,23 @@ passes (`saves/nes/smb/`).
 
 ```
 cc -o nobuild nobuild.c
-./nobuild
+./nobuild /path/to/Super\ Mario\ Bros.\ \(World\).nes
+./smbr
 ```
 
-`./nobuild` rebuilds itself when `nobuild.c` is newer, then builds
-`build/libsmbrmod.so` and `build/smbr`. raylib headers and the library have
-to be installed; the player is not a separate step.
+The ROM path is only for that first build. nobuild remembers it in
+`.smbr-rom` and bakes the bytes into `./smbr`. Later `./nobuild` rebuilds
+`build/libsmbrmod.so` and `./smbr` with no path, and `./smbr` starts the
+game. `./nobuild` also rebuilds itself when `nobuild.c` is newer. raylib
+headers and the library have to be installed.
 
 ```
 ./nobuild check
 ```
 
-builds those two binaries first, then compiles and runs the tests. A failing
-test leaves `build/libsmbrmod.so` and `build/smbr` in place. `./nobuild clean`
-removes `build/`.
+builds those binaries first, then compiles and runs the tests. A failing
+test leaves `build/libsmbrmod.so` and `./smbr` in place. `./nobuild clean`
+removes `build/` and keeps the remembered ROM path.
 
 `NSO_DIR` points at an NSO checkout so the module is compiled against that
 tree's `systems/nsomod.h`.
@@ -41,16 +44,17 @@ Accepted file: Super Mario Bros. (World), PRG0, 40976 bytes, SHA-1
 `ea343f4e445a9050d4b4fbac2c77d0693b1d0922`. Any other dump is rejected.
 
 ```
-./nobuild
+./nobuild /path/to/your.nes
+./smbr
 SMBR_ROM=/path/to/your.nes ./nobuild check
-./build/smbr --rom "$SMBR_ROM"
 ```
 
-The player runs at 60.0988 fps. A raylib audio callback drains a ring the
-game fills at that rate, so the stream is not updated before a buffer is
-free. Without `SMBR_ROM`, `test_run`, `test_picture` and
-`leakcheck` print `skip` and exit 0. `SMBR_FUZZ=1000000 ./build/fuzz` runs
-the longer header and suspend fuzz (the default check uses 2000).
+`./smbr` does not take a ROM argument. The window is paced by raylib at 60
+fps so it keeps polling input. Each frame queues 798 or 799 samples and a
+raylib audio callback copies out exactly as many frames as the device asks
+for. Without `SMBR_ROM`, `test_run`, `test_picture` and `leakcheck` print
+`skip` and exit 0. `SMBR_FUZZ=1000000 ./build/fuzz` runs the longer header
+and suspend fuzz (the default check uses 2000).
 
 NSO should call `nsomod_set_rom` before `init`. Until that host change
 exists, the module also reads `SMBR_ROM`.

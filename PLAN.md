@@ -44,8 +44,10 @@ is already in the $8000 window, so upstream `loadConstantData()` is not used.
 
 ### M0. Tree, nobuild, ROM check
 
-`cc -o nobuild nobuild.c` once. After that, `./nobuild` rebuilds itself when
-`nobuild.c` changes and builds `build/libsmbrmod.so` and `build/smbr`.
+`cc -o nobuild nobuild.c` once. The first `./nobuild /path/to/game.nes`
+remembers that path and bakes the ROM into `./smbr`. After that,
+`./nobuild` rebuilds itself when `nobuild.c` changes and builds
+`build/libsmbrmod.so` and `./smbr`, and `./smbr` starts with no arguments.
 `./nobuild check` builds those first, then runs the tests; a test failure
 does not discard the binaries. `smb_load_bytes` accepts only the dump in C8.
 `tools/leakcheck.c` scans the tree when `SMBR_ROM` is set.
@@ -65,10 +67,11 @@ quarter-frames per frame and mixes with the same formula as `APU.cpp`.
 
 ### M3. Standalone player
 
-`./nobuild` builds `build/smbr`. It is the only program that opens a window.
-Keys: X A, Z B, Backspace Select, Enter Start, arrows, R reset, Esc quit.
-The window is paced at 60.0988 fps. Each frame queues 798 or 799 samples
-and a raylib audio callback drains that ring at 48 kHz.
+`./nobuild` builds `./smbr`. It is the only program that opens a window, and
+it does not take a ROM path. Keys: X A, Z B, Backspace Select, Enter Start,
+arrows, R reset, Esc quit. raylib paces the window at 60 fps and keeps
+polling it. Each frame queues 798 or 799 samples and a raylib audio
+callback copies out exactly the number of frames the device asks for.
 
 ### M4. NSO module
 
@@ -96,9 +99,9 @@ texture. H4: point the SMB entry at `libsmbrmod.so` and retire
 
 ```
 cc -o nobuild nobuild.c
-./nobuild
+./nobuild /path/to/Super\ Mario\ Bros.\ \(World\).nes
+./smbr
 SMBR_ROM=/path/to/Super\ Mario\ Bros.\ \(World\).nes ./nobuild check
-./build/smbr --rom "$SMBR_ROM"
 ```
 
 `./nobuild check` without `SMBR_ROM` still exits 0. The ROM steps print
