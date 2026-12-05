@@ -7,6 +7,20 @@
 static uint8_t pad_read(Pad *pad);
 static void pad_write(Pad *pad, uint8_t value);
 
+int smb_copy_str(char *dst, size_t cap, const char *src)
+{
+    size_t n;
+    if (!dst || cap == 0)
+        return 0;
+    if (!src)
+        src = "";
+    n = strlen(src);
+    if (n >= cap)
+        return 0;
+    memcpy(dst, src, n + 1);
+    return 1;
+}
+
 static void boot_parts(Smb *e)
 {
     e->apu.pulse1.channel = 1;
@@ -47,8 +61,10 @@ int smb_load_bytes(Smb *e, const uint8_t *rom, size_t n, const char *data_path,
         return 0;
     memset(e, 0, sizeof *e);
     boot_parts(e);
-    if (data_path)
-        snprintf(e->data_path, sizeof e->data_path, "%s", data_path);
+    if (data_path && !smb_copy_str(e->data_path, sizeof e->data_path, data_path)) {
+        snprintf(err, err_n, "smbr: data path is too long");
+        return 0;
+    }
     if (!header_ok(rom, n, err, err_n))
         return 0;
     sha1(rom, n, dig);
@@ -80,7 +96,23 @@ int smb_init(Smb *e, const char *rom_path, const char *data_path,
     }
     f = fopen(rom_path, "rb");
     if (!f) {
-        snprintf(err, err_n, "smbr: cannot open ROM %s", rom_path);
+        const char *prefix = "smbr: cannot open ROM ";
+        size_t pn = strlen(prefix);
+        size_t rn;
+        size_t room;
+        if (!err || err_n == 0)
+            return 0;
+        if (pn >= err_n) {
+            err[0] = 0;
+            return 0;
+        }
+        memcpy(err, prefix, pn);
+        room = err_n - 1 - pn;
+        rn = strlen(rom_path);
+        if (rn > room)
+            rn = room;
+        memcpy(err + pn, rom_path, rn);
+        err[pn + rn] = 0;
         return 0;
     }
     if (fseek(f, 0, SEEK_END) != 0) {
@@ -110,8 +142,10 @@ int smb_init(Smb *e, const char *rom_path, const char *data_path,
     }
     ok = smb_load_bytes(e, buf, n, data_path, err, err_n);
     free(buf);
-    if (ok)
-        snprintf(e->rom_path, sizeof e->rom_path, "%s", rom_path);
+    if (ok && !smb_copy_str(e->rom_path, sizeof e->rom_path, rom_path)) {
+        snprintf(err, err_n, "smbr: ROM path is too long");
+        return 0;
+    }
     return ok;
 }
 

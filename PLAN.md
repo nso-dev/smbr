@@ -44,14 +44,18 @@ is already in the $8000 window, so upstream `loadConstantData()` is not used.
 
 ### M0. Tree, nobuild, ROM check
 
-`./nobuild` from a clean checkout builds and runs the checks that do not need
-a ROM. `smb_load_bytes` accepts only the dump in C8. `tools/leakcheck.c`
-scans the tree when `SMBR_ROM` is set.
+`cc -o nobuild nobuild.c` once. After that, `./nobuild` rebuilds itself when
+`nobuild.c` changes and builds `build/libsmbrmod.so` and `build/smbr`.
+`./nobuild check` builds those first, then runs the tests; a test failure
+does not discard the binaries. `smb_load_bytes` accepts only the dump in C8.
+`tools/leakcheck.c` scans the tree when `SMBR_ROM` is set.
 
 ### M1. Engine and game logic
 
 Reset and each frame run the ported logic. Registers, RAM, the return-index
 stack, and `M()` / `W()` follow the C++ engine. PRG and CHR come from the ROM.
+Symbol addresses are the real PRG locations (`VRAM_AddrTable_Low` is `$805a`),
+not the packed addresses the C++ codegen used for its embedded tables.
 
 ### M2. Picture and sound
 
@@ -61,17 +65,19 @@ quarter-frames per frame and mixes with the same formula as `APU.cpp`.
 
 ### M3. Standalone player
 
-`./nobuild player` builds `build/smbr` when `raylib.h` is installed. It is
-the only program that opens a window. Keys: X A, Z B, Backspace Select,
-Enter Start, arrows, R reset, Esc quit. `./nobuild` still passes without raylib.
+`./nobuild` builds `build/smbr`. It is the only program that opens a window.
+Keys: X A, Z B, Backspace Select, Enter Start, arrows, R reset, Esc quit.
+The window is paced at 60.0988 fps. Each frame queues 798 or 799 samples
+and a raylib audio callback drains that ring at 48 kHz.
 
 ### M4. NSO module
 
-`./nobuild module` writes `build/libsmbrmod.so`. Defined dynamic symbols are
+`./nobuild` writes `build/libsmbrmod.so`. Defined dynamic symbols are
 `nsomod_*` only. `ldd` shows no raylib, SDL, or GL. `nsomod_set_rom` is called
 before `init` (NSO host change H2). `SMBR_ROM` is a fallback for a local
 `.so` test. `nsomod_frame_texture` returns the 256x240 texture, `flip_y` false.
-`fps` is 60, one channel, `keep_loaded` true.
+`fps` is 60.0988, one channel, `keep_loaded` true. Each frame produces 798
+or 799 samples at 48 kHz so the host pull does not drift.
 
 ### M5. Suspend
 
@@ -91,17 +97,13 @@ texture. H4: point the SMB entry at `libsmbrmod.so` and retire
 ```
 cc -o nobuild nobuild.c
 ./nobuild
-
 SMBR_ROM=/path/to/Super\ Mario\ Bros.\ \(World\).nes ./nobuild check
-./nobuild player
 ./build/smbr --rom "$SMBR_ROM"
 ```
 
 `./nobuild check` without `SMBR_ROM` still exits 0. The ROM steps print
 `skip`. With `SMBR_ROM` set to something else, the ROM check fails on purpose.
+`test_picture` loads the ROM, runs 90 frames, and requires rendering on, a
+loaded background color, and a frame that is not one flat color.
 `SMBR_FUZZ=1000000 ./build/fuzz` lengthens the header and suspend fuzz
 (the default check runs 2000).
-
-Full play, the title screen, and audio against a TV are not checked here.
-There is no ROM in this environment. `test_run` loads the ROM, checks the
-warm-boot flag after reset, and runs 60 frames. That is the local smoke test.

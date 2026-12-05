@@ -99,6 +99,7 @@ static const char *cflags[] = {
     "-std=c23", "-O3", "-Wall", "-Wextra", "-Werror",
     "-fPIC", "-fvisibility=hidden",
     "-D_POSIX_C_SOURCE=200809L", "-D_DEFAULT_SOURCE",
+    "-D_FORTIFY_SOURCE=2",
     "-Icore", "-Iinclude",
     NULL
 };
@@ -277,10 +278,8 @@ static void build_player(void)
 {
     char *libs[8];
     int n = 0;
-    if (!raylib_header()) {
-        info("raylib.h not found; player skipped (the module does not need it)");
-        return;
-    }
+    if (!raylib_header())
+        panic("raylib.h not found; ./nobuild builds build/smbr and needs raylib");
     build_core();
     libs[n++] = "-lraylib";
     libs[n++] = "-lm";
@@ -290,12 +289,18 @@ static void build_player(void)
     link_with("build/smbr", "frontend/main.c", 0, libs);
 }
 
+static void build_game(void)
+{
+    build_module();
+    build_player();
+}
+
 static void build_tests(void)
 {
     static const char *tests[] = {
         "tests/test_sha.c", "tests/test_rom.c", "tests/test_cpu.c",
         "tests/test_ppu.c", "tests/test_apu.c", "tests/test_state.c",
-        "tests/test_run.c", "tests/fuzz.c", NULL
+        "tests/test_run.c", "tests/test_picture.c", "tests/fuzz.c", NULL
     };
     int i;
     build_core();
@@ -314,11 +319,9 @@ static void build_tests(void)
     }
 }
 
-static void build_all(void)
+static void build_game_only(void)
 {
-    build_tests();
-    build_module();
-    build_player();
+    build_game();
 }
 
 static int defined_exports_ok(void)
@@ -353,26 +356,40 @@ static void check(void)
     static const char *bins[] = {
         "build/test_sha", "build/test_rom", "build/test_cpu",
         "build/test_ppu", "build/test_apu", "build/test_state",
-        "build/test_run", "build/fuzz", "build/leakcheck", NULL
+        "build/test_run", "build/test_picture", "build/fuzz", "build/leakcheck", NULL
     };
     int i;
-    build_all();
+    int failed = 0;
+    /* The module and the player are built before any test, and a test
+       failure does not remove them. */
+    build_game();
+    build_tests();
     if (system("grep -n '_data\\[' core/smb_code.c core/smb_const.h >/dev/null") == 0)
         panic("embedded data table in core sources");
     for (i = 0; bins[i]; i++) {
         char *av[] = {(char *)bins[i], NULL};
         info("RUN %s", bins[i]);
-        if (!run_ok(av))
-            panic("%s failed", bins[i]);
+        if (!run_ok(av)) {
+            info("FAIL %s", bins[i]);
+            failed++;
+        }
     }
-    if (!defined_exports_ok())
-        panic("libsmbrmod.so exports more than nsomod_*");
+    if (!defined_exports_ok()) {
+        info("FAIL libsmbrmod.so exports");
+        failed++;
+    }
     {
         char *av[] = {"sh", "-c",
                       "ldd build/libsmbrmod.so | grep -E 'raylib|SDL|GL' && exit 1 || exit 0",
                       NULL};
-        if (!run_ok(av))
-            panic("libsmbrmod.so is linked to raylib, SDL or GL");
+        if (!run_ok(av)) {
+            info("FAIL libsmbrmod.so is linked to raylib, SDL or GL");
+            failed++;
+        }
+    }
+    if (failed) {
+        info("%d check(s) failed; build/libsmbrmod.so and build/smbr were still built", failed);
+        exit(1);
     }
     info("check passed");
 }
@@ -385,12 +402,9 @@ static void wipe(void)
 
 static void usage(const char *argv0)
 {
-    printf("usage: %s [check|build|module|player|clean]\n", argv0);
-    printf("  (no args)  build and run the checks\n");
-    printf("  check      same, plus ROM steps when SMBR_ROM is set\n");
-    printf("  build      compile tests, module, and the player if raylib exists\n");
-    printf("  module     build/libsmbrmod.so\n");
-    printf("  player     build/smbr (needs raylib)\n");
+    printf("usage: %s [check|clean]\n", argv0);
+    printf("  (no args)  build build/libsmbrmod.so and build/smbr\n");
+    printf("  check      build those, then run tests (a failure leaves the binaries)\n");
     printf("  clean      remove build/\n");
 }
 
@@ -398,15 +412,11 @@ int main(int argc, char **argv)
 {
     const char *arg;
     rebuild_self(argc, argv);
-    arg = argc < 2 ? "check" : argv[1];
-    if (strcmp(arg, "check") == 0)
+    arg = argc < 2 ? "build" : argv[1];
+    if (strcmp(arg, "build") == 0)
+        build_game_only();
+    else if (strcmp(arg, "check") == 0)
         check();
-    else if (strcmp(arg, "build") == 0)
-        build_all();
-    else if (strcmp(arg, "module") == 0)
-        build_module();
-    else if (strcmp(arg, "player") == 0)
-        build_player();
     else if (strcmp(arg, "clean") == 0)
         wipe();
     else if (strcmp(arg, "-h") == 0 || strcmp(arg, "help") == 0)

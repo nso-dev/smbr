@@ -3,8 +3,7 @@
    8-bit in the engine buffer; smb_audio shifts it to int16. */
 #include "smb.h"
 
-#define SMB_AUDIO_HZ 48000
-#define SMB_FPS 60
+/* 48000 * 10000 = 798 * 600988 + 411576 */
 
 static const uint8_t length_table[32] = {
     10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
@@ -336,14 +335,26 @@ void apu_write(Smb *e, uint16_t address, uint8_t value)
     }
 }
 
+static int frame_samples(Smb *e)
+{
+    int n = SMB_AUDIO_PERIOD;
+    e->apu.sample_err += 411576u;
+    if (e->apu.sample_err >= (uint32_t)SMB_FPS_NUM) {
+        e->apu.sample_err -= (uint32_t)SMB_FPS_NUM;
+        n++;
+    }
+    return n;
+}
+
 void apu_step(Smb *e)
 {
     int quarter;
-    int quarter_samples = SMB_AUDIO_HZ / (SMB_FPS * 4);
-    int frame_samples = SMB_AUDIO_HZ / SMB_FPS;
+    int total = frame_samples(e);
+    int base = total / 4;
+    int extra = total % 4;
 
     for (quarter = 0; quarter < 4; quarter++) {
-        int samples;
+        int samples = base + (quarter < extra ? 1 : 0);
         int j = 0;
         int step;
         e->apu.frame_value = (e->apu.frame_value + 1) % 5;
@@ -361,9 +372,6 @@ void apu_step(Smb *e)
         default:
             break;
         }
-        samples = quarter_samples;
-        if (quarter == 3)
-            samples = frame_samples - 3 * quarter_samples;
         if (e->audio_len + samples > SMB_AUDIO_CAP)
             samples = SMB_AUDIO_CAP - e->audio_len;
         if (samples < 0)

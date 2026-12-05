@@ -59,7 +59,8 @@ static bool mod_init(const NsomodConfig *cfg)
         smb_reset(&game);
         started = 1;
     } else {
-        snprintf(game.data_path, sizeof game.data_path, "%s", cfg->data_path);
+        if (!smb_copy_str(game.data_path, sizeof game.data_path, cfg->data_path))
+            return false;
     }
     if (tex.id)
         UnloadTexture(tex);
@@ -139,7 +140,8 @@ EXPORT const NsomodApi *nsomod_get_api(void)
         .version = NSOMOD_API_VERSION,
         .fb_w = SMB_W,
         .fb_h = SMB_H,
-        .fps = 60.0,
+        /* 60.0988. audio_pull returns the 798 or 799 samples this frame queued. */
+        .fps = (double)SMB_FPS_NUM / (double)SMB_FPS_DEN,
         .channels = 1,
         .init = mod_init,
         .frame = mod_frame,
@@ -182,10 +184,8 @@ EXPORT void nsomod_input_pads(const NsomodInput *pads, int count)
 
 EXPORT void nsomod_set_rom(const char *path)
 {
-    if (!path)
+    if (!path || !smb_copy_str(rom_path, sizeof rom_path, path))
         rom_path[0] = 0;
-    else
-        snprintf(rom_path, sizeof rom_path, "%s", path);
 }
 
 EXPORT const NsomodSnapshot *nsomod_snapshot(void)

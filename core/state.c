@@ -120,9 +120,13 @@ int smb_state_save(Smb *e, const char *path)
 
     if (!path_under(e->data_path, path))
         return 0;
-    if (strlen(path) + 5 >= sizeof tmp)
-        return 0;
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    {
+        size_t len = strlen(path);
+        if (len + 4 >= sizeof tmp)
+            return 0;
+        memcpy(tmp, path, len);
+        memcpy(tmp + len, ".tmp", 5);
+    }
     smb_state_export(e, &state);
     sum = crc32(&state, sizeof state);
     memcpy(hdr, "SMBR", 4);

@@ -52,9 +52,14 @@ int main(void)
     }
 
     {
-        char tmp[512];
-        snprintf(tmp, sizeof tmp, "%s.tmp", path);
-        EXPECT(access(tmp, F_OK) != 0);
+        char tmp[sizeof path + 8];
+        size_t len = strlen(path);
+        EXPECT(len + 4 < sizeof tmp);
+        if (len + 4 < sizeof tmp) {
+            memcpy(tmp, path, len);
+            memcpy(tmp + len, ".tmp", 5);
+            EXPECT(access(tmp, F_OK) != 0);
+        }
     }
 
     snprintf(path, sizeof path, "rm -rf %s", dir);

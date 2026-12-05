@@ -12,6 +12,12 @@
 #define SMB_W 256
 #define SMB_H 240
 #define SMB_AUDIO_CAP 4096
+/* NTSC frame rate 60.0988 Hz at 48 kHz: 798 samples, plus one extra
+   whenever the remainder accumulator reaches 600988 (411576 per frame). */
+#define SMB_AUDIO_HZ 48000
+#define SMB_AUDIO_PERIOD 798
+#define SMB_FPS_NUM 600988
+#define SMB_FPS_DEN 10000
 #define SMB_ROM_SIZE 40976
 #define SMB_PRG_SIZE 32768
 #define SMB_CHR_SIZE 8192
@@ -98,6 +104,7 @@ typedef struct Noise {
 
 typedef struct Apu {
     int frame_value;
+    uint32_t sample_err;
     Pulse pulse1;
     Pulse pulse2;
     Triangle triangle;
@@ -147,6 +154,7 @@ void sha1_hex(const uint8_t dig[20], char hex[41]);
 /* err receives a short message. Returns 0 on failure. */
 int smb_load_bytes(Smb *e, const uint8_t *rom, size_t n, const char *data_path,
                    char *err, size_t err_n);
+int smb_copy_str(char *dst, size_t cap, const char *src);
 int smb_init(Smb *e, const char *rom_path, const char *data_path,
              char *err, size_t err_n);
 void smb_reset(Smb *e);
