@@ -1,22 +1,22 @@
 /* NSO module. No window: the picture is a Texture2D in NSO's raylib.
-   Writes go through smb_state_save, which refuses paths outside data_path.
-   The ROM is only read, via nsomod_set_rom (or SMBR_ROM if the host has not
-   grown the H2 export yet). */
+   The accepted ROM is baked into this shared object by nobuild. Writes go
+   through smb_state_save, which refuses paths outside data_path. */
 #include "nsomod.h"
 
 #include <raylib.h>
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "smb.h"
+
+extern const unsigned char smb_embedded_rom[];
+extern const unsigned int smb_embedded_rom_len;
 
 #define EXPORT __attribute__((visibility("default")))
 
 static Smb game;
 static int started;
-static char rom_path[512];
 static Texture2D tex;
 static uint8_t rgba[SMB_W * SMB_H * 4];
 static uint8_t rgb[SMB_W * SMB_H * 3];
@@ -39,7 +39,6 @@ static void apply_pad(int player, const NsomodInput *in)
 static bool mod_init(const NsomodConfig *cfg)
 {
     char err[256];
-    const char *rom;
     Image img;
 
     if (!cfg || !cfg->data_path || !cfg->data_path[0]) {
@@ -47,12 +46,8 @@ static bool mod_init(const NsomodConfig *cfg)
         return false;
     }
     if (!started) {
-        rom = rom_path[0] ? rom_path : getenv("SMBR_ROM");
-        if (!rom || !rom[0]) {
-            fprintf(stderr, "smbr: call nsomod_set_rom before init (or set SMBR_ROM)\n");
-            return false;
-        }
-        if (!smb_init(&game, rom, cfg->data_path, err, sizeof err)) {
+        if (!smb_load_bytes(&game, smb_embedded_rom, smb_embedded_rom_len,
+                            cfg->data_path, err, sizeof err)) {
             fprintf(stderr, "%s\n", err);
             return false;
         }
@@ -180,12 +175,6 @@ EXPORT void nsomod_input_pads(const NsomodInput *pads, int count)
     memset(held, 0, sizeof held);
     if (pads && n > 0)
         memcpy(held, pads, (size_t)n * sizeof *pads);
-}
-
-EXPORT void nsomod_set_rom(const char *path)
-{
-    if (!path || !smb_copy_str(rom_path, sizeof rom_path, path))
-        rom_path[0] = 0;
 }
 
 EXPORT const NsomodSnapshot *nsomod_snapshot(void)

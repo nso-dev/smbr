@@ -22,10 +22,11 @@ cc -o nobuild nobuild.c
 ```
 
 The ROM path is only for that first build. nobuild remembers it in
-`.smbr-rom` and bakes the bytes into `./smbr`. Later `./nobuild` rebuilds
-`build/libsmbrmod.so` and `./smbr` with no path, and `./smbr` starts the
-game. `./nobuild` also rebuilds itself when `nobuild.c` is newer. raylib
-headers and the library have to be installed.
+`.smbr-rom` and bakes the bytes into both `./smbr` and
+`build/libsmbrmod.so`. Later `./nobuild` rebuilds both binaries with no ROM
+path. NSO does not need a ROM file at runtime. `./nobuild` also rebuilds
+itself when `nobuild.c` is newer. raylib headers and the library have to be
+installed.
 
 ```
 ./nobuild check
@@ -56,8 +57,9 @@ for. Without `SMBR_ROM`, `test_run`, `test_picture` and `leakcheck` print
 `skip` and exit 0. `SMBR_FUZZ=1000000 ./build/fuzz` runs the longer header
 and suspend fuzz (the default check uses 2000).
 
-NSO should call `nsomod_set_rom` before `init`. Until that host change
-exists, the module also reads `SMBR_ROM`.
+The NSO module carries the accepted ROM bytes. NSO passes its save directory
+as `data_path`; no ROM path or `SMBR_ROM` environment variable is needed at
+runtime.
 
 ## Keys (standalone player)
 

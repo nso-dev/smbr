@@ -45,7 +45,8 @@ is already in the $8000 window, so upstream `loadConstantData()` is not used.
 ### M0. Tree, nobuild, ROM check
 
 `cc -o nobuild nobuild.c` once. The first `./nobuild /path/to/game.nes`
-remembers that path and bakes the ROM into `./smbr`. After that,
+remembers that path and bakes the ROM into `./smbr` and the NSO module.
+After that,
 `./nobuild` rebuilds itself when `nobuild.c` changes and builds
 `build/libsmbrmod.so` and `./smbr`, and `./smbr` starts with no arguments.
 `./nobuild check` builds those first, then runs the tests; a test failure
@@ -76,9 +77,9 @@ callback copies out exactly the number of frames the device asks for.
 ### M4. NSO module
 
 `./nobuild` writes `build/libsmbrmod.so`. Defined dynamic symbols are
-`nsomod_*` only. `ldd` shows no raylib, SDL, or GL. `nsomod_set_rom` is called
-before `init` (NSO host change H2). `SMBR_ROM` is a fallback for a local
-`.so` test. `nsomod_frame_texture` returns the 256x240 texture, `flip_y` false.
+`nsomod_*` only. `ldd` shows no raylib, SDL, or GL. The accepted ROM is
+embedded in the module; `data_path` is the save directory and no runtime ROM
+path is required. `nsomod_frame_texture` returns the 256x240 texture, `flip_y` false.
 `fps` is 60.0988, one channel, `keep_loaded` true. Each frame produces 798
 or 799 samples at 48 kHz so the host pull does not drift.
 
@@ -90,8 +91,8 @@ left as it was. The audio buffer is cleared on load.
 
 ### M6. NSO host follow-up (not this repo)
 
-H2: call `nsomod_set_rom` before `init`, and pass `saves/nes/smb` as
-`data_path`. H3: keep 4:3 whole-number scaling when the module exports a
+H2: point the SMB entry at the self-contained module and pass
+`saves/nes/smb` as `data_path`. H3: keep 4:3 whole-number scaling when the module exports a
 texture. H4: point the SMB entry at `libsmbrmod.so` and retire
 `systems/nes/smb/smbcompat.c`.
 

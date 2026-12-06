@@ -159,20 +159,27 @@ static void compile_one(const char *src, const char *obj, int module)
     int n = 0;
     int i;
     const char *nso = getenv("NSO_DIR");
+    const char *rayver = getenv("SMBR_RAYLIB_VERSION");
 
     if (!newer(src, obj) && !newer("core/smb.h", obj) && !newer("core/smb_const.h", obj))
         return;
     av[n++] = (char *)cc();
     av[n++] = "-c";
-    for (i = 0; cflags[i]; i++)
-        av[n++] = (char *)cflags[i];
-    if (nso && nso[0]) {
+    if (module && nso && nso[0]) {
         static char inc[512];
         snprintf(inc, sizeof inc, "-I%s/systems", nso);
-        av[n++] = inc;
+        av[n++] = inc; /* NSO's host ABI must take precedence over the fallback header. */
     }
-    if (module && !raylib_header())
+    for (i = 0; cflags[i]; i++)
+        av[n++] = (char *)cflags[i];
+    if (module) {
+        static char version_flag[256];
         av[n++] = "-Imodule";
+        if (rayver && rayver[0]) {
+            snprintf(version_flag, sizeof version_flag, "-DRAYLIB_VERSION=\"%s\"", rayver);
+            av[n++] = version_flag;
+        }
+    }
     av[n++] = "-o";
     av[n++] = (char *)obj;
     av[n++] = (char *)src;
@@ -232,6 +239,8 @@ static void link_with(const char *out, const char *extra_src, int with_module_in
     cmd(av);
 }
 
+static void embed_rom(void);
+
 static void build_module(void)
 {
     char *av[48];
@@ -240,6 +249,8 @@ static void build_module(void)
     int slot = 0;
     ensure_dir("build");
     build_core();
+    embed_rom();
+    compile_one("build/embedded_rom.c", "build/embedded_rom.o", 0);
     av[n++] = (char *)cc();
     av[n++] = "-shared";
     av[n++] = "-fPIC";
@@ -248,6 +259,7 @@ static void build_module(void)
     av[n++] = "build/libsmbrmod.so";
     compile_one("module/nsomod.c", "build/nsomod.o", 1);
     av[n++] = "build/nsomod.o";
+    av[n++] = "build/embedded_rom.o";
     for (i = 0; core_src[i]; i++) {
         const char *cb = strrchr(core_src[i], '/');
         cb = cb ? cb + 1 : core_src[i];
@@ -301,7 +313,7 @@ static void verify_rom(const char *path)
 
 static char g_rom_buf[512];
 
-static void use_rom(const char *path, int must)
+static void use_rom(const char *path, int must, int remember)
 {
     char resolved[512];
     if (!path || !path[0]) {
@@ -318,7 +330,7 @@ static void use_rom(const char *path, int must)
     verify_rom(resolved);
     memcpy(g_rom_buf, resolved, strlen(resolved) + 1);
     g_rom = g_rom_buf;
-    if (must) {
+    if (remember) {
         FILE *f = fopen(".smbr-rom", "w");
         if (!f)
             panic("cannot remember ROM path");
@@ -351,26 +363,31 @@ static void embed_rom(void)
     int b;
     int col = 0;
     unsigned int n = 0;
-    in = fopen(g_rom, "rb");
-    if (!in)
-        panic("cannot read ROM %s", g_rom);
     out = fopen("build/embedded_rom.c", "w");
     if (!out)
         panic("cannot write build/embedded_rom.c");
     fputs("/* Baked by nobuild from the ROM passed on the first build. */\n", out);
     fputs("const unsigned char smb_embedded_rom[] = {\n", out);
-    while ((b = fgetc(in)) != EOF) {
-        fprintf(out, "0x%02x,", b);
-        n++;
-        if (++col == 16) {
-            fputc('\n', out);
-            col = 0;
+    if (g_rom) {
+        in = fopen(g_rom, "rb");
+        if (!in)
+            panic("cannot read ROM %s", g_rom);
+        while ((b = fgetc(in)) != EOF) {
+            fprintf(out, "0x%02x,", b);
+            n++;
+            if (++col == 16) {
+                fputc('\n', out);
+                col = 0;
+            }
         }
+        fclose(in);
+    } else {
+        /* Keep no-ROM checks buildable; this object cannot start a game. */
+        fputs("0,\n", out);
     }
     if (col)
         fputc('\n', out);
     fprintf(out, "};\nconst unsigned int smb_embedded_rom_len = %u;\n", n);
-    fclose(in);
     fclose(out);
 }
 
@@ -385,8 +402,6 @@ static void build_player(void)
     if (!raylib_header())
         panic("raylib.h not found; ./nobuild builds ./smbr and needs raylib");
     build_core();
-    embed_rom();
-    compile_one("build/embedded_rom.c", "build/embedded_rom.o", 0);
     compile_one("frontend/main.c", "build/main.o", 0);
     av[n++] = (char *)cc();
     av[n++] = "-o";
@@ -521,8 +536,9 @@ static void wipe(void)
 
 static void usage(const char *argv0)
 {
-    printf("usage: %s [path.nes|check|clean]\n", argv0);
+    printf("usage: %s [path.nes|module path.nes|check|clean]\n", argv0);
     printf("  path.nes   first build only: bake that ROM into ./smbr\n");
+    printf("  module ROM  build build/libsmbrmod.so only, with the ROM embedded\n");
     printf("  (no args)  rebuild build/libsmbrmod.so and ./smbr\n");
     printf("  check      build those, then run tests (a failure leaves the binaries)\n");
     printf("  clean      remove build/ (the remembered ROM path stays)\n");
@@ -530,7 +546,7 @@ static void usage(const char *argv0)
 
 static int is_command(const char *s)
 {
-    return strcmp(s, "build") == 0 || strcmp(s, "check") == 0 ||
+    return strcmp(s, "build") == 0 || strcmp(s, "module") == 0 || strcmp(s, "check") == 0 ||
            strcmp(s, "clean") == 0 || strcmp(s, "-h") == 0 ||
            strcmp(s, "help") == 0;
 }
@@ -541,15 +557,22 @@ int main(int argc, char **argv)
     const char *given = NULL;
     char saved[512];
     rebuild_self(argc, argv);
+    if (argc >= 2 && strcmp(argv[1], "module") == 0) {
+        if (argc < 3 || !argv[2][0])
+            panic("module requires the user's ROM path");
+        use_rom(argv[2], 1, 0);
+        build_module();
+        return 0;
+    }
     if (argc >= 2 && !is_command(argv[1]))
         given = argv[1];
     arg = (argc < 2 || given) ? "build" : argv[1];
     if (given)
-        use_rom(given, 1);
+        use_rom(given, 1, 1);
     else if (getenv("SMBR_ROM") && getenv("SMBR_ROM")[0])
-        use_rom(getenv("SMBR_ROM"), 1);
+        use_rom(getenv("SMBR_ROM"), 1, 1);
     else if (saved_rom(saved, sizeof saved))
-        use_rom(saved, 0);
+        use_rom(saved, 0, 0);
     if (strcmp(arg, "build") == 0) {
         build_game_only();
         if (!g_player_built)

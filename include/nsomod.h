@@ -69,7 +69,4 @@ typedef bool (*nsomod_frame_texture_fn)(NsomodTexture *out);
 #define NSOMOD_INPUT_PADS_ENTRY "nsomod_input_pads"
 typedef void (*nsomod_input_pads_fn)(const NsomodInput *pads, int count);
 
-#define NSOMOD_SET_ROM_ENTRY "nsomod_set_rom"
-typedef void (*nsomod_set_rom_fn)(const char *path);
-
 #endif
