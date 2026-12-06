@@ -26,5 +26,8 @@ Scope of this license
 It covers only the original code written for this repository. It grants no
 rights in Super Mario Bros. (c) Nintendo, and no rights in any third-party
 work. The repository ships no ROM, no graphics, no audio and no level data.
-No code from SuperMarioBros-C (no license) is copied here; see PLAN.md,
-section "Licensing".
+The game logic is a C23 port of Mitchell Sternke's SuperMarioBros-C
+(https://github.com/MitchellSternke/SuperMarioBros-C), which has no license.
+The owner of this repository asked for that port and accepts the risk.
+This MIT text does not add a license to that upstream project, and it
+grants no rights in Super Mario Bros. See PLAN.md.
