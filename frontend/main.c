@@ -13,8 +13,8 @@ extern const unsigned char smb_embedded_rom[];
 extern const unsigned int smb_embedded_rom_len;
 
 /* The audio device asks for however many frames its period is (often more
-   than one game frame). The game thread pushes 798 or 799 samples a frame
-   and this callback copies out exactly what the device asked for. */
+   than one game frame). The game thread queues one configured frame of audio;
+   this callback copies out exactly what the device asked for. */
 #define AUDIO_RING 16384
 #define AUDIO_PRIME 4096
 static int16_t audio_ring[AUDIO_RING];
@@ -85,12 +85,16 @@ int main(void)
     Image img;
     Texture2D tex;
     AudioStream stream;
-    int16_t samples[SMB_AUDIO_PERIOD + 1];
+    int16_t samples[SMB_AUDIO_CAP];
     int audio_on = 0;
 
     if (!smb_load_bytes(&game, smb_embedded_rom, smb_embedded_rom_len, ".",
                         err, sizeof err)) {
         fprintf(stderr, "%s\n", err);
+        return 1;
+    }
+    if (!smb_set_audio_timing(&game, SMB_AUDIO_HZ, 60, 1)) {
+        fprintf(stderr, "smbr: invalid audio timing\n");
         return 1;
     }
     smb_reset(&game);

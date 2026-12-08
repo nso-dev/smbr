@@ -1,540 +1,585 @@
-/* nobuild.c — one-file build for smbr.
-   cc -o nobuild nobuild.c && ./nobuild
-   Same shape as Jefferson's cfl nobuild: rebuild yourself, then CMD(). */
+/* nobuild.c — one-file build recipe for smbr.
+   cc -o nobuild nobuild.c && ./nobuild */
 #define _DEFAULT_SOURCE
-#define _POSIX_C_SOURCE 200809L
-
-#include <errno.h>
-#include <fcntl.h>
-#include <stdarg.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#define NOBUILD_IMPLEMENTATION
+#include "nobuild.h"
 
 static const char *cc(void)
 {
-    const char *c = getenv("CC");
-    return c && c[0] ? c : "cc";
+    const char *compiler = getenv("CC");
+    return compiler && compiler[0] ? compiler : "cc";
 }
 
-static void info(const char *fmt, ...)
+static void run_command(Cstr_Array line)
 {
-    va_list ap;
-    fputs("[INFO] ", stderr);
-    va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
-    va_end(ap);
-    fputc('\n', stderr);
+    Cmd cmd = {.line = line};
+    INFO("CMD: %s", cmd_show(cmd));
+    cmd_run_sync(cmd);
 }
 
-static void panic(const char *fmt, ...)
+/* Some checks need to continue after a failed command. Start those commands
+   through nobuild's process API, then inspect the exit status here. */
+static int run_command_ok(Cstr_Array line)
 {
-    va_list ap;
-    fputs("[ERRO] ", stderr);
-    va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
-    va_end(ap);
-    fputc('\n', stderr);
-    exit(1);
-}
+    Cmd cmd = {.line = line};
+    int status = 0;
+    Pid pid;
 
-static void cmd(char *const *argv)
-{
-    pid_t pid;
-    int status;
-    int i;
-
-    fputs("[INFO] CMD:", stderr);
-    for (i = 0; argv[i]; i++)
-        fprintf(stderr, " %s", argv[i]);
-    fputc('\n', stderr);
-
-    pid = fork();
-    if (pid < 0)
-        panic("fork: %s", strerror(errno));
-    if (pid == 0) {
-        execvp(argv[0], argv);
-        panic("exec %s: %s", argv[0], strerror(errno));
+    INFO("CMD: %s", cmd_show(cmd));
+    pid = cmd_run_async(cmd, NULL, NULL);
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            PANIC("could not wait on command: %s", strerror(errno));
+        }
     }
-    if (waitpid(pid, &status, 0) < 0)
-        panic("wait: %s", strerror(errno));
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        panic("command failed (%d)", WIFEXITED(status) ? WEXITSTATUS(status) : -1);
-}
 
-static int newer(const char *a, const char *b)
-{
-    struct stat sa, sb;
-    if (stat(a, &sa) != 0)
-        return 0;
-    if (stat(b, &sb) != 0)
-        return 1;
-    return sa.st_mtime > sb.st_mtime;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
 static void rebuild_self(int argc, char **argv)
 {
-    if (!newer("nobuild.c", argv[0]))
+    const char *binary_path = argv[0];
+
+    if (!is_path1_modified_after_path2(__FILE__, binary_path) &&
+        !is_path1_modified_after_path2("nobuild.h", binary_path)) {
         return;
-    info("REBUILD %s", argv[0]);
-    rename(argv[0], "nobuild.old");
-    {
-        char *av[] = {(char *)cc(), "-o", argv[0], "nobuild.c", NULL};
-        cmd(av);
     }
-    execv(argv[0], argv);
-    panic("re-exec: %s", strerror(errno));
-    (void)argc;
+
+    INFO("REBUILD %s", binary_path);
+    RENAME(binary_path, CONCAT(binary_path, ".old"));
+    run_command(cstr_array_make(cc(), "-o", binary_path, __FILE__, NULL));
+
+    Cmd cmd = {
+        .line = {
+            .elems = (Cstr *)argv,
+            .count = (size_t)argc,
+        },
+    };
+    INFO("CMD: %s", cmd_show(cmd));
+    cmd_run_sync(cmd);
+    exit(0);
 }
 
-static void ensure_dir(const char *path)
-{
-    if (mkdir(path, 0755) != 0 && errno != EEXIST)
-        panic("mkdir %s: %s", path, strerror(errno));
-}
-
-static const char *cflags[] = {
+static const Cstr cflags[] = {
     "-std=c23", "-O3", "-Wall", "-Wextra", "-Werror",
     "-fPIC", "-fvisibility=hidden",
     "-D_POSIX_C_SOURCE=200809L", "-D_DEFAULT_SOURCE",
     "-D_FORTIFY_SOURCE=2",
     "-Icore", "-Iinclude",
-    NULL
 };
 
-static const char *core_src[] = {
+static const Cstr core_sources[] = {
     "core/sha1.c", "core/ppu.c", "core/apu.c",
     "core/smb.c", "core/state.c", "core/smb_code.c",
-    NULL
 };
 
-static int raylib_header(void)
-{
-    char *av[] = {
-        (char *)cc(), "-std=c23", "-x", "c", "-c", "-", "-o", "/dev/null", NULL
-    };
-    pid_t pid;
-    int status;
-    int pipefd[2];
+#define ARRAY_COUNT(array) (sizeof(array) / sizeof((array)[0]))
 
-    if (pipe(pipefd) != 0)
-        return 0;
-    pid = fork();
-    if (pid < 0)
-        return 0;
-    if (pid == 0) {
-        int devnull = open("/dev/null", O_WRONLY);
-        dup2(pipefd[0], 0);
-        if (devnull >= 0) {
-            dup2(devnull, 2);
-            close(devnull);
-        }
-        close(pipefd[0]);
-        close(pipefd[1]);
-        execvp(av[0], av);
-        _exit(127);
-    }
-    close(pipefd[0]);
-    {
-        const char *src = "#include <raylib.h>\n";
-        size_t len = strlen(src);
-        if (write(pipefd[1], src, len) != (ssize_t)len) {
-            close(pipefd[1]);
-            waitpid(pid, &status, 0);
-            return 0;
-        }
-    }
-    close(pipefd[1]);
-    if (waitpid(pid, &status, 0) < 0)
-        return 0;
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+static Cstr object_path_for(Cstr source_path)
+{
+    const char *base = strrchr(source_path, '/');
+    base = base ? base + 1 : source_path;
+    return CONCAT("build/", NOEXT(base), ".o");
 }
 
-static void compile_one(const char *src, const char *obj, int module)
+static Cstr binary_path_for(Cstr source_path)
 {
-    char *av[40];
-    int n = 0;
-    int i;
-    const char *nso = getenv("NSO_DIR");
-    const char *rayver = getenv("SMBR_RAYLIB_VERSION");
+    const char *base = strrchr(source_path, '/');
+    base = base ? base + 1 : source_path;
+    return CONCAT("build/", NOEXT(base));
+}
 
-    if (!newer(src, obj) && !newer("core/smb.h", obj) && !newer("core/smb_const.h", obj))
-        return;
-    av[n++] = (char *)cc();
-    av[n++] = "-c";
-    if (module && nso && nso[0]) {
-        static char inc[512];
-        snprintf(inc, sizeof inc, "-I%s/systems", nso);
-        av[n++] = inc; /* NSO's host ABI must take precedence over the fallback header. */
+static int target_needs_rebuild(Cstr target, Cstr_Array inputs)
+{
+    if (!PATH_EXISTS(target)) {
+        return 1;
     }
-    for (i = 0; cflags[i]; i++)
-        av[n++] = (char *)cflags[i];
+    for (size_t i = 0; i < inputs.count; ++i) {
+        if (!PATH_EXISTS(inputs.elems[i]) ||
+            is_path1_modified_after_path2(inputs.elems[i], target)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void ensure_build_dir(void)
+{
+    if (!IS_DIR("build")) {
+        MKDIRS("build");
+    }
+}
+
+static int compile_one(Cstr source_path, Cstr object_path, int module)
+{
+    Cstr_Array args;
+    const char *nso_dir = getenv("NSO_DIR");
+    const char *raylib_version = getenv("SMBR_RAYLIB_VERSION");
+    int needs_compile = !PATH_EXISTS(object_path);
+
+    if (!needs_compile &&
+        is_path1_modified_after_path2(source_path, object_path)) {
+        needs_compile = 1;
+    }
+    if (!needs_compile &&
+        (strncmp(source_path, "core/", 5) == 0 ||
+         strncmp(source_path, "frontend/", 9) == 0 ||
+         strncmp(source_path, "tests/", 6) == 0 ||
+         strcmp(source_path, "tools/romsha.c") == 0 ||
+         module)) {
+        if (is_path1_modified_after_path2("core/smb.h", object_path) ||
+            is_path1_modified_after_path2("core/smb_const.h", object_path)) {
+            needs_compile = 1;
+        }
+    }
+    if (!needs_compile && strncmp(source_path, "tests/", 6) == 0 &&
+        is_path1_modified_after_path2("tests/test.h", object_path)) {
+        needs_compile = 1;
+    }
+    if (!needs_compile && module) {
+        Cstr host_header = NULL;
+        if (nso_dir && nso_dir[0]) {
+            host_header = PATH(nso_dir, "systems", "nsomod.h");
+        }
+        if (PATH_EXISTS("module/nsomod.h") &&
+            is_path1_modified_after_path2("module/nsomod.h", object_path)) {
+            needs_compile = 1;
+        }
+        if (host_header && PATH_EXISTS(host_header) &&
+            is_path1_modified_after_path2(host_header, object_path)) {
+            needs_compile = 1;
+        }
+    }
+    if (!needs_compile) {
+        return 0;
+    }
+
+    args = cstr_array_make(cc(), "-c", NULL);
+    if (module && nso_dir && nso_dir[0]) {
+        args = cstr_array_append(args, CONCAT("-I", nso_dir, "/systems"));
+    }
+    for (size_t i = 0; i < ARRAY_COUNT(cflags); ++i) {
+        args = cstr_array_append(args, cflags[i]);
+    }
     if (module) {
-        static char version_flag[256];
-        av[n++] = "-Imodule";
-        if (rayver && rayver[0]) {
-            snprintf(version_flag, sizeof version_flag, "-DRAYLIB_VERSION=\"%s\"", rayver);
-            av[n++] = version_flag;
+        args = cstr_array_append(args, "-Imodule");
+        if (raylib_version && raylib_version[0]) {
+            args = cstr_array_append(
+                args,
+                CONCAT("-DRAYLIB_VERSION=\"", raylib_version, "\""));
         }
     }
-    av[n++] = "-o";
-    av[n++] = (char *)obj;
-    av[n++] = (char *)src;
-    av[n++] = NULL;
-    cmd(av);
+    args = cstr_array_append(args, "-o");
+    args = cstr_array_append(args, object_path);
+    args = cstr_array_append(args, source_path);
+    run_command(args);
+    return 1;
 }
 
-static void build_core(void)
+static int build_core(void)
 {
-    int i;
-    ensure_dir("build");
-    for (i = 0; core_src[i]; i++) {
-        char obj[128];
-        const char *base = strrchr(core_src[i], '/');
-        base = base ? base + 1 : core_src[i];
-        snprintf(obj, sizeof obj, "build/%s", base);
-        memcpy(strrchr(obj, '.'), ".o", 3);
-        compile_one(core_src[i], obj, 0);
+    int changed = 0;
+    ensure_build_dir();
+    for (size_t i = 0; i < ARRAY_COUNT(core_sources); ++i) {
+        changed |= compile_one(core_sources[i],
+                               object_path_for(core_sources[i]), 0);
     }
+    return changed;
 }
 
-static char objstore[16][128];
-
-static void link_with(const char *out, const char *extra_src, int with_module_inc,
-                      char *const *extra_libs)
+static void link_with(Cstr output_path, Cstr extra_source, int module,
+                      int force_relink,
+                      Cstr_Array extra_libs)
 {
-    char *av[48];
-    int n = 0;
-    int i;
-    int slot = 0;
+    Cstr_Array args = cstr_array_make(cc(), "-o", output_path, NULL);
+    Cstr_Array inputs = {0};
+    int changed = 0;
 
-    av[n++] = (char *)cc();
-    av[n++] = "-o";
-    av[n++] = (char *)out;
-    if (extra_src) {
-        const char *base = strrchr(extra_src, '/');
-        char obj[128];
-        base = base ? base + 1 : extra_src;
-        snprintf(obj, sizeof obj, "build/%s", base);
-        memcpy(strrchr(obj, '.'), ".o", 3);
-        compile_one(extra_src, obj, with_module_inc);
-        snprintf(objstore[slot], sizeof objstore[slot], "%s", obj);
-        av[n++] = objstore[slot++];
+    if (extra_source) {
+        Cstr object_path = object_path_for(extra_source);
+        changed |= compile_one(extra_source, object_path, module);
+        args = cstr_array_append(args, object_path);
+        inputs = cstr_array_make(object_path, NULL);
     }
-    for (i = 0; core_src[i]; i++) {
-        const char *cb = strrchr(core_src[i], '/');
-        cb = cb ? cb + 1 : core_src[i];
-        snprintf(objstore[slot], sizeof objstore[slot], "build/%s", cb);
-        memcpy(strrchr(objstore[slot], '.'), ".o", 3);
-        av[n++] = objstore[slot++];
-    }
-    if (extra_libs) {
-        for (i = 0; extra_libs[i]; i++)
-            av[n++] = extra_libs[i];
-    }
-    av[n++] = NULL;
-    cmd(av);
-}
 
-static void embed_rom(void);
-
-static void build_module(void)
-{
-    char *av[48];
-    int n = 0;
-    int i;
-    int slot = 0;
-    ensure_dir("build");
-    build_core();
-    embed_rom();
-    compile_one("build/embedded_rom.c", "build/embedded_rom.o", 0);
-    av[n++] = (char *)cc();
-    av[n++] = "-shared";
-    av[n++] = "-fPIC";
-    av[n++] = "-fvisibility=hidden";
-    av[n++] = "-o";
-    av[n++] = "build/libsmbrmod.so";
-    compile_one("module/nsomod.c", "build/nsomod.o", 1);
-    av[n++] = "build/nsomod.o";
-    av[n++] = "build/embedded_rom.o";
-    for (i = 0; core_src[i]; i++) {
-        const char *cb = strrchr(core_src[i], '/');
-        cb = cb ? cb + 1 : core_src[i];
-        snprintf(objstore[slot], sizeof objstore[slot], "build/%s", cb);
-        memcpy(strrchr(objstore[slot], '.'), ".o", 3);
-        av[n++] = objstore[slot++];
+    for (size_t i = 0; i < ARRAY_COUNT(core_sources); ++i) {
+        Cstr object_path = object_path_for(core_sources[i]);
+        args = cstr_array_append(args, object_path);
+        if (inputs.count == 0) {
+            inputs = cstr_array_make(object_path, NULL);
+        } else {
+            inputs = cstr_array_append(inputs, object_path);
+        }
     }
-    av[n++] = "-Wl,--version-script,module/export.map";
-    av[n++] = NULL;
-    cmd(av);
-}
-
-static int run_ok(char *const *argv)
-{
-    pid_t pid = fork();
-    int status;
-    if (pid < 0)
-        panic("fork");
-    if (pid == 0) {
-        execvp(argv[0], argv);
-        _exit(127);
+    for (size_t i = 0; i < extra_libs.count; ++i) {
+        args = cstr_array_append(args, extra_libs.elems[i]);
     }
-    if (waitpid(pid, &status, 0) < 0)
-        return 0;
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+
+    if (force_relink || changed || target_needs_rebuild(output_path, inputs)) {
+        run_command(args);
+    }
 }
 
 static const char *g_rom;
 static int g_player_built;
 
-static void verify_rom(const char *path)
+static int run_rom_verifier(Cstr path)
 {
-    char *link[8];
-    char *run[4];
-    ensure_dir("build");
-    compile_one("core/sha1.c", "build/sha1.o", 0);
-    compile_one("tools/romsha.c", "build/romsha.o", 0);
-    link[0] = (char *)cc();
-    link[1] = "-o";
-    link[2] = "build/romsha";
-    link[3] = "build/romsha.o";
-    link[4] = "build/sha1.o";
-    link[5] = NULL;
-    cmd(link);
-    run[0] = "build/romsha";
-    run[1] = (char *)path;
-    run[2] = NULL;
-    if (!run_ok(run))
-        panic("need Super Mario Bros. (World) PRG0, 40976 bytes");
+    int changed;
+    Cstr_Array inputs;
+
+    ensure_build_dir();
+    changed = compile_one("core/sha1.c", "build/sha1.o", 0);
+    changed |= compile_one("tools/romsha.c", "build/romsha.o", 0);
+    inputs = cstr_array_make("build/romsha.o", "build/sha1.o", NULL);
+    if (changed || target_needs_rebuild("build/romsha", inputs)) {
+        run_command(cstr_array_make(cc(), "-o", "build/romsha",
+                                    "build/romsha.o", "build/sha1.o", NULL));
+    }
+    return run_command_ok(cstr_array_make("build/romsha", path, NULL));
 }
 
 static char g_rom_buf[512];
 
-static void use_rom(const char *path, int must, int remember)
+static void use_rom(Cstr path, int must_exist, int remember)
 {
-    char resolved[512];
+    char resolved[sizeof(g_rom_buf)];
+
     if (!path || !path[0]) {
-        if (must)
-            panic("pass the ROM once: ./nobuild /path/to/game.nes");
+        if (must_exist) {
+            PANIC("pass the ROM once: ./nobuild /path/to/game.nes");
+        }
         return;
     }
+
     if (!realpath(path, resolved)) {
-        if (must)
-            panic("cannot find ROM %s", path);
-        info("remembered ROM is gone (%s); pass the path again", path);
+        if (must_exist) {
+            PANIC("cannot find ROM %s", path);
+        }
+        INFO("remembered ROM is gone (%s); pass the path again", path);
         return;
     }
-    verify_rom(resolved);
+
+    if (!run_rom_verifier(resolved)) {
+        PANIC("need Super Mario Bros. (World) PRG0, 40976 bytes");
+    }
+
     memcpy(g_rom_buf, resolved, strlen(resolved) + 1);
     g_rom = g_rom_buf;
+
     if (remember) {
-        FILE *f = fopen(".smbr-rom", "w");
-        if (!f)
-            panic("cannot remember ROM path");
-        fprintf(f, "%s\n", resolved);
-        fclose(f);
+        FILE *file = fopen(".smbr-rom", "w");
+        if (!file) {
+            PANIC("cannot remember ROM path: %s", strerror(errno));
+        }
+        fprintf(file, "%s\n", resolved);
+        fclose(file);
     }
 }
 
-static int saved_rom(char *dst, size_t n)
+static int saved_rom(char *destination, size_t size)
 {
-    FILE *f = fopen(".smbr-rom", "r");
-    size_t len;
-    if (!f)
-        return 0;
-    if (!fgets(dst, (int)n, f)) {
-        fclose(f);
+    FILE *file = fopen(".smbr-rom", "r");
+    size_t length;
+
+    if (!file) {
         return 0;
     }
-    fclose(f);
-    len = strlen(dst);
-    if (len && dst[len - 1] == '\n')
-        dst[len - 1] = 0;
-    return dst[0] != 0;
+    if (!fgets(destination, (int)size, file)) {
+        fclose(file);
+        return 0;
+    }
+    fclose(file);
+
+    length = strlen(destination);
+    if (length && destination[length - 1] == '\n') {
+        destination[length - 1] = '\0';
+    }
+    return destination[0] != '\0';
 }
 
-static void embed_rom(void)
+static int files_equal(Cstr left_path, Cstr right_path)
 {
-    FILE *in;
-    FILE *out;
-    int b;
-    int col = 0;
-    unsigned int n = 0;
-    out = fopen("build/embedded_rom.c", "w");
-    if (!out)
-        panic("cannot write build/embedded_rom.c");
-    fputs("/* Baked by nobuild from the ROM passed on the first build. */\n", out);
-    fputs("const unsigned char smb_embedded_rom[] = {\n", out);
+    FILE *left = fopen(left_path, "rb");
+    FILE *right = fopen(right_path, "rb");
+    int left_byte;
+    int right_byte;
+
+    if (!left || !right) {
+        if (left) fclose(left);
+        if (right) fclose(right);
+        return 0;
+    }
+
+    do {
+        left_byte = fgetc(left);
+        right_byte = fgetc(right);
+        if (left_byte != right_byte) {
+            fclose(left);
+            fclose(right);
+            return 0;
+        }
+    } while (left_byte != EOF);
+
+    fclose(left);
+    fclose(right);
+    return 1;
+}
+
+static int embed_rom(void)
+{
+    const Cstr output_path = "build/embedded_rom.c";
+    const Cstr temporary_path = "build/embedded_rom.c.tmp";
+    FILE *input = NULL;
+    FILE *output;
+    int byte;
+    int column = 0;
+    unsigned int length = 0;
+
+    output = fopen(temporary_path, "w");
+    if (!output) {
+        PANIC("cannot write %s: %s", temporary_path, strerror(errno));
+    }
+
+    fputs("/* Baked by nobuild from the ROM passed on the first build. */\n", output);
+    fputs("const unsigned char smb_embedded_rom[] = {\n", output);
     if (g_rom) {
-        in = fopen(g_rom, "rb");
-        if (!in)
-            panic("cannot read ROM %s", g_rom);
-        while ((b = fgetc(in)) != EOF) {
-            fprintf(out, "0x%02x,", b);
-            n++;
-            if (++col == 16) {
-                fputc('\n', out);
-                col = 0;
+        input = fopen(g_rom, "rb");
+        if (!input) {
+            PANIC("cannot read ROM %s: %s", g_rom, strerror(errno));
+        }
+        while ((byte = fgetc(input)) != EOF) {
+            fprintf(output, "0x%02x,", byte);
+            ++length;
+            if (++column == 16) {
+                fputc('\n', output);
+                column = 0;
             }
         }
-        fclose(in);
+        fclose(input);
     } else {
-        /* Keep no-ROM checks buildable; this object cannot start a game. */
-        fputs("0,\n", out);
+        /* No-ROM checks can build, but this object cannot start a game. */
+        fputs("0,\n", output);
     }
-    if (col)
-        fputc('\n', out);
-    fprintf(out, "};\nconst unsigned int smb_embedded_rom_len = %u;\n", n);
-    fclose(out);
+    if (column) {
+        fputc('\n', output);
+    }
+    fprintf(output, "};\nconst unsigned int smb_embedded_rom_len = %u;\n", length);
+    if (fclose(output) != 0) {
+        PANIC("could not finish writing %s: %s", temporary_path, strerror(errno));
+    }
+
+    if (PATH_EXISTS(output_path) && files_equal(output_path, temporary_path)) {
+        RM(temporary_path);
+        return 0;
+    }
+
+    RENAME(temporary_path, output_path);
+    return 1;
 }
 
-static void build_player(void)
+static int build_module(void)
 {
-    char *av[24];
-    int n = 0;
+    int changed;
+    int embedded_rom_changed;
+    Cstr_Array args;
+    Cstr_Array inputs;
+
+    ensure_build_dir();
+    changed = build_core();
+    embedded_rom_changed = embed_rom();
+    if (embedded_rom_changed && PATH_EXISTS("build/embedded_rom.o")) {
+        RM("build/embedded_rom.o");
+    }
+    changed |= embedded_rom_changed;
+    changed |= compile_one("build/embedded_rom.c", "build/embedded_rom.o", 0);
+    changed |= compile_one("module/nsomod.c", "build/nsomod.o", 1);
+
+    args = cstr_array_make(cc(), "-shared", "-fPIC", "-fvisibility=hidden",
+                           "-o", "build/libsmbrmod.so",
+                           "build/nsomod.o", "build/embedded_rom.o", NULL);
+    inputs = cstr_array_make("build/nsomod.o", "build/embedded_rom.o", NULL);
+    for (size_t i = 0; i < ARRAY_COUNT(core_sources); ++i) {
+        Cstr object_path = object_path_for(core_sources[i]);
+        args = cstr_array_append(args, object_path);
+        inputs = cstr_array_append(inputs, object_path);
+    }
+    args = cstr_array_append(args, "-lm");
+    args = cstr_array_append(args, "-Wl,--version-script,module/export.map");
+    inputs = cstr_array_append(inputs, "module/export.map");
+    if (changed || target_needs_rebuild("build/libsmbrmod.so", inputs)) {
+        run_command(args);
+    }
+    return changed;
+}
+
+static void build_player(int force_relink)
+{
+    int changed;
+    Cstr_Array args;
+    Cstr_Array inputs;
+
     if (!g_rom) {
-        info("pass the ROM once: ./nobuild /path/to/Super\\ Mario\\ Bros.\\ \\(World\\).nes");
+        INFO("pass the ROM once: ./nobuild /path/to/Super Mario Bros. (World).nes");
         return;
     }
-    if (!raylib_header())
-        panic("raylib.h not found; ./nobuild builds ./smbr and needs raylib");
-    build_core();
-    compile_one("frontend/main.c", "build/main.o", 0);
-    av[n++] = (char *)cc();
-    av[n++] = "-o";
-    av[n++] = "smbr";
-    av[n++] = "build/main.o";
-    av[n++] = "build/embedded_rom.o";
-    av[n++] = "build/sha1.o";
-    av[n++] = "build/ppu.o";
-    av[n++] = "build/apu.o";
-    av[n++] = "build/smb.o";
-    av[n++] = "build/state.o";
-    av[n++] = "build/smb_code.o";
-    av[n++] = "-lraylib";
-    av[n++] = "-lm";
-    av[n++] = "-ldl";
-    av[n++] = "-lpthread";
-    av[n++] = NULL;
-    cmd(av);
+
+    changed = force_relink | build_core();
+    changed |= compile_one("build/embedded_rom.c", "build/embedded_rom.o", 0);
+    changed |= compile_one("frontend/main.c", "build/main.o", 0);
+
+    args = cstr_array_make(cc(), "-o", "smbr",
+                           "build/main.o", "build/embedded_rom.o",
+                           "build/sha1.o", "build/ppu.o", "build/apu.o",
+                           "build/smb.o", "build/state.o", "build/smb_code.o",
+                           "-lraylib", "-lm", "-ldl", "-lpthread", NULL);
+    inputs = cstr_array_make("build/main.o", "build/embedded_rom.o", NULL);
+    for (size_t i = 0; i < ARRAY_COUNT(core_sources); ++i) {
+        inputs = cstr_array_append(inputs, object_path_for(core_sources[i]));
+    }
+    if (changed || target_needs_rebuild("smbr", inputs)) {
+        run_command(args);
+    }
     g_player_built = 1;
 }
 
-static void build_game(void)
+static int build_game(void)
 {
-    build_module();
-    build_player();
+    int changed = build_module();
+    build_player(changed);
+    return changed;
 }
 
-static void build_tests(void)
+static void build_tests(int force_relink)
 {
-    static const char *tests[] = {
+    static const Cstr tests[] = {
         "tests/test_sha.c", "tests/test_rom.c", "tests/test_cpu.c",
         "tests/test_ppu.c", "tests/test_apu.c", "tests/test_state.c",
-        "tests/test_run.c", "tests/test_picture.c", "tests/fuzz.c", NULL
+        "tests/test_run.c", "tests/test_picture.c", "tests/fuzz.c",
     };
-    int i;
-    build_core();
-    compile_one("tools/leakcheck.c", "build/leakcheck.o", 0);
+
+    force_relink |= build_core();
     {
-        char *av[] = {(char *)cc(), "-o", "build/leakcheck", "build/leakcheck.o", NULL};
-        cmd(av);
+        int changed = compile_one("tools/leakcheck.c", "build/leakcheck.o", 0);
+        Cstr_Array inputs = cstr_array_make("build/leakcheck.o", NULL);
+        if (changed || target_needs_rebuild("build/leakcheck", inputs)) {
+            run_command(cstr_array_make(cc(), "-o", "build/leakcheck",
+                                        "build/leakcheck.o", NULL));
+        }
     }
-    for (i = 0; tests[i]; i++) {
-        char out[128];
-        const char *base = strrchr(tests[i], '/');
-        base = base ? base + 1 : tests[i];
-        snprintf(out, sizeof out, "build/%s", base);
-        memcpy(strrchr(out, '.'), "", 1);
-        link_with(out, tests[i], 0, NULL);
+
+    for (size_t i = 0; i < ARRAY_COUNT(tests); ++i) {
+        link_with(binary_path_for(tests[i]), tests[i], 0, force_relink,
+                  cstr_array_make("-lm", NULL));
     }
 }
 
-static void build_game_only(void)
+static int source_contains(Cstr path, Cstr needle)
 {
-    build_game();
+    char line[1024];
+    FILE *file = fopen(path, "r");
+
+    if (!file) {
+        PANIC("cannot read %s: %s", path, strerror(errno));
+    }
+    while (fgets(line, sizeof(line), file)) {
+        if (strstr(line, needle)) {
+            fclose(file);
+            return 1;
+        }
+    }
+    fclose(file);
+    return 0;
 }
 
 static int defined_exports_ok(void)
 {
     char line[256];
-    FILE *p;
+    FILE *file;
     int bad = 0;
     int good = 0;
-    p = popen("nm -D --defined-only build/libsmbrmod.so", "r");
-    if (!p)
-        panic("nm");
-    while (fgets(line, sizeof line, p)) {
+
+    CHAIN(CHAIN_CMD("nm", "-D", "--defined-only", "build/libsmbrmod.so"),
+          OUT("build/exports.txt"));
+
+    file = fopen("build/exports.txt", "r");
+    if (!file) {
+        PANIC("cannot read build/exports.txt: %s", strerror(errno));
+    }
+    while (fgets(line, sizeof(line), file)) {
         char *name = strrchr(line, ' ');
-        if (!name)
+        if (!name) {
             continue;
-        name++;
+        }
+        ++name;
         if (strncmp(name, "nsomod_", 7) != 0) {
             fprintf(stderr, "unexpected export: %s", line);
-            bad++;
+            ++bad;
         } else {
-            good++;
+            ++good;
         }
     }
-    pclose(p);
-    if (good < 4)
-        bad++;
+    fclose(file);
+    if (good < 4) {
+        ++bad;
+    }
     return bad == 0;
 }
 
 static void check(void)
 {
-    static const char *bins[] = {
+    static const Cstr binaries[] = {
         "build/test_sha", "build/test_rom", "build/test_cpu",
         "build/test_ppu", "build/test_apu", "build/test_state",
-        "build/test_run", "build/test_picture", "build/fuzz", "build/leakcheck", NULL
+        "build/test_run", "build/test_picture", "build/fuzz", "build/leakcheck",
     };
-    int i;
     int failed = 0;
-    /* The module and the player are built before any test, and a test
-       failure does not remove them. */
-    build_game();
-    build_tests();
-    if (system("grep -n '_data\\[' core/smb_code.c core/smb_const.h >/dev/null") == 0)
-        panic("embedded data table in core sources");
-    for (i = 0; bins[i]; i++) {
-        char *av[] = {(char *)bins[i], NULL};
-        info("RUN %s", bins[i]);
-        if (!run_ok(av)) {
-            info("FAIL %s", bins[i]);
-            failed++;
+    int game_changed;
+
+    /* Build products remain available even when one or more checks fail. */
+    game_changed = build_game();
+    build_tests(game_changed);
+    if (source_contains("core/smb_code.c", "_data[") ||
+        source_contains("core/smb_const.h", "_data[")) {
+        PANIC("embedded data table in core sources");
+    }
+
+    for (size_t i = 0; i < ARRAY_COUNT(binaries); ++i) {
+        INFO("RUN %s", binaries[i]);
+        if (!run_command_ok(cstr_array_make(binaries[i], NULL))) {
+            INFO("FAIL %s", binaries[i]);
+            ++failed;
         }
     }
+
     if (!defined_exports_ok()) {
-        info("FAIL libsmbrmod.so exports");
-        failed++;
+        INFO("FAIL libsmbrmod.so exports");
+        ++failed;
     }
-    {
-        char *av[] = {"sh", "-c",
-                      "ldd build/libsmbrmod.so | grep -E 'raylib|SDL|GL' && exit 1 || exit 0",
-                      NULL};
-        if (!run_ok(av)) {
-            info("FAIL libsmbrmod.so is linked to raylib, SDL or GL");
-            failed++;
-        }
+    if (!run_command_ok(cstr_array_make(
+            "sh", "-c",
+            "ldd build/libsmbrmod.so | grep -E 'raylib|SDL|GL' && exit 1 || exit 0",
+            NULL))) {
+        INFO("FAIL libsmbrmod.so is linked to raylib, SDL or GL");
+        ++failed;
     }
+
     if (failed) {
-        info("%d check(s) failed; build/libsmbrmod.so and ./smbr were still built", failed);
+        INFO("%d check(s) failed; build/libsmbrmod.so and ./smbr were still built",
+             failed);
         exit(1);
     }
-    info("check passed");
+    INFO("check passed");
 }
 
-static void wipe(void)
+static int is_command(Cstr string)
 {
-    char *av[] = {"rm", "-rf", "build", NULL};
-    cmd(av);
+    return strcmp(string, "build") == 0 || strcmp(string, "module") == 0 ||
+           strcmp(string, "check") == 0 || strcmp(string, "clean") == 0 ||
+           strcmp(string, "-h") == 0 || strcmp(string, "help") == 0;
 }
 
-static void usage(const char *argv0)
+static void usage(Cstr argv0)
 {
     printf("usage: %s [path.nes|module path.nes|check|clean]\n", argv0);
     printf("  path.nes   first build only: bake that ROM into ./smbr\n");
@@ -544,46 +589,50 @@ static void usage(const char *argv0)
     printf("  clean      remove build/ (the remembered ROM path stays)\n");
 }
 
-static int is_command(const char *s)
-{
-    return strcmp(s, "build") == 0 || strcmp(s, "module") == 0 || strcmp(s, "check") == 0 ||
-           strcmp(s, "clean") == 0 || strcmp(s, "-h") == 0 ||
-           strcmp(s, "help") == 0;
-}
-
 int main(int argc, char **argv)
 {
     const char *arg;
     const char *given = NULL;
     char saved[512];
+
     rebuild_self(argc, argv);
+
     if (argc >= 2 && strcmp(argv[1], "module") == 0) {
-        if (argc < 3 || !argv[2][0])
-            panic("module requires the user's ROM path");
+        if (argc < 3 || !argv[2][0]) {
+            PANIC("module requires the user's ROM path");
+        }
         use_rom(argv[2], 1, 0);
         build_module();
         return 0;
     }
-    if (argc >= 2 && !is_command(argv[1]))
+
+    if (argc >= 2 && !is_command(argv[1])) {
         given = argv[1];
+    }
     arg = (argc < 2 || given) ? "build" : argv[1];
-    if (given)
+
+    if (given) {
         use_rom(given, 1, 1);
-    else if (getenv("SMBR_ROM") && getenv("SMBR_ROM")[0])
+    } else if (getenv("SMBR_ROM") && getenv("SMBR_ROM")[0]) {
         use_rom(getenv("SMBR_ROM"), 1, 1);
-    else if (saved_rom(saved, sizeof saved))
+    } else if (saved_rom(saved, sizeof(saved))) {
         use_rom(saved, 0, 0);
+    }
+
     if (strcmp(arg, "build") == 0) {
-        build_game_only();
-        if (!g_player_built)
+        build_game();
+        if (!g_player_built) {
             return 1;
-    } else if (strcmp(arg, "check") == 0)
+        }
+    } else if (strcmp(arg, "check") == 0) {
         check();
-    else if (strcmp(arg, "clean") == 0)
-        wipe();
-    else if (strcmp(arg, "-h") == 0 || strcmp(arg, "help") == 0)
+    } else if (strcmp(arg, "clean") == 0) {
+        if (PATH_EXISTS("build")) {
+            RM("build");
+        }
+    } else if (strcmp(arg, "-h") == 0 || strcmp(arg, "help") == 0) {
         usage(argv[0]);
-    else {
+    } else {
         usage(argv[0]);
         return 1;
     }

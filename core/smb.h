@@ -18,6 +18,11 @@
 #define SMB_AUDIO_PERIOD 798
 #define SMB_FPS_NUM 600988
 #define SMB_FPS_DEN 10000
+#define SMB_APU_FIR_TAPS 352
+#define SMB_APU_HISTORY (SMB_APU_FIR_TAPS + 1)
+#define SMB_APU_MAX_PHASES 64
+#define SMB_NTSC_CPU_NUM 1789772727ULL
+#define SMB_NTSC_CPU_DEN 1000ULL
 #define SMB_ROM_SIZE 40976
 #define SMB_PRG_SIZE 32768
 #define SMB_CHR_SIZE 8192
@@ -103,8 +108,23 @@ typedef struct Noise {
 } Noise;
 
 typedef struct Apu {
-    int frame_value;
+    union {
+        uint32_t frame_state;
+        struct {
+            uint8_t frame_value;
+            uint8_t frame_mode5;
+            uint8_t frame_write_pending;
+            uint8_t raw_dac;
+        };
+    };
     uint32_t sample_err;
+    int64_t audio_debias;
+    int32_t frame_countdown_half;
+    uint64_t cpu_cycle_err;
+    uint64_t resample_input_count;
+    uint64_t resample_input_index;
+    uint16_t resample_phase;
+    int16_t resample_history[SMB_APU_HISTORY];
     Pulse pulse1;
     Pulse pulse2;
     Triangle triangle;
@@ -141,8 +161,18 @@ typedef struct Smb {
     Ppu ppu;
     Apu apu;
     Pad pad[2];
-    uint8_t audio[SMB_AUDIO_CAP];
+    int16_t audio[SMB_AUDIO_CAP];
     int audio_len;
+    uint32_t audio_sample_rate;
+    uint32_t audio_fps_num;
+    uint32_t audio_fps_den;
+    int64_t audio_debias_multiplier;
+    uint16_t audio_fir_phases;
+    uint32_t audio_ratio_dividend;
+    uint32_t audio_phase_next[SMB_APU_MAX_PHASES];
+    uint32_t audio_phase_step[SMB_APU_MAX_PHASES];
+    int16_t audio_fir[SMB_APU_MAX_PHASES][SMB_APU_FIR_TAPS];
+    uint8_t audio_fir_ready;
     uint32_t fb[SMB_W * SMB_H];
     char data_path[512];
     char rom_path[512];
@@ -155,6 +185,7 @@ void sha1_hex(const uint8_t dig[20], char hex[41]);
 int smb_load_bytes(Smb *e, const uint8_t *rom, size_t n, const char *data_path,
                    char *err, size_t err_n);
 int smb_copy_str(char *dst, size_t cap, const char *src);
+int smb_set_audio_timing(Smb *e, uint32_t sample_rate, uint32_t fps_num, uint32_t fps_den);
 int smb_init(Smb *e, const char *rom_path, const char *data_path,
              char *err, size_t err_n);
 void smb_reset(Smb *e);
@@ -203,5 +234,6 @@ void ppu_dma(Smb *e, uint8_t page);
 
 void apu_step(Smb *e);
 void apu_write(Smb *e, uint16_t addr, uint8_t value);
+void apu_set_audio_rate(Smb *e, uint32_t sample_rate);
 
 #endif /* SMBR_ENGINE_H */

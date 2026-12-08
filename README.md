@@ -51,11 +51,12 @@ SMBR_ROM=/path/to/your.nes ./nobuild check
 ```
 
 `./smbr` does not take a ROM argument. The window is paced by raylib at 60
-fps so it keeps polling input. Each frame queues 798 or 799 samples and a
-raylib audio callback copies out exactly as many frames as the device asks
-for. Without `SMBR_ROM`, `test_run`, `test_picture` and `leakcheck` print
-`skip` and exit 0. `SMBR_FUZZ=1000000 ./build/fuzz` runs the longer header
-and suspend fuzz (the default check uses 2000).
+fps, and the audio generator queues 800 samples per frame to match that rate.
+The NSO module runs at 60.0988 fps and queues 798 or 799 samples per frame.
+In both cases, a raylib audio callback copies out exactly as many frames as
+the device asks for. Without `SMBR_ROM`, `test_run`, `test_picture` and
+`leakcheck` print `skip` and exit 0. `SMBR_FUZZ=1000000 ./build/fuzz` runs the
+longer header and suspend fuzz (the default check uses 2000).
 
 The NSO module carries the accepted ROM bytes. NSO passes its save directory
 as `data_path`; no ROM path or `SMBR_ROM` environment variable is needed at

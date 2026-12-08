@@ -21,11 +21,36 @@ int smb_copy_str(char *dst, size_t cap, const char *src)
     return 1;
 }
 
+int smb_set_audio_timing(Smb *e, uint32_t sample_rate, uint32_t fps_num, uint32_t fps_den)
+{
+    uint64_t samples_num;
+    uint64_t max_frame_samples;
+
+    if (!e || sample_rate == 0 || fps_num == 0 || fps_den == 0)
+        return 0;
+    samples_num = (uint64_t)sample_rate * fps_den;
+    max_frame_samples = samples_num / fps_num + (samples_num % fps_num != 0);
+    if (max_frame_samples > SMB_AUDIO_CAP)
+        return 0;
+    e->audio_sample_rate = sample_rate;
+    e->audio_fps_num = fps_num;
+    e->audio_fps_den = fps_den;
+    e->apu.sample_err = 0;
+    e->apu.audio_debias = 0;
+    apu_set_audio_rate(e, sample_rate);
+    e->audio_len = 0;
+    return 1;
+}
+
 static void boot_parts(Smb *e)
 {
     e->apu.pulse1.channel = 1;
     e->apu.pulse2.channel = 2;
+    e->apu.pulse1.timer_value = 2048;
+    e->apu.pulse2.timer_value = 2048;
+    e->apu.triangle.timer_value = 1;
     e->apu.noise.shift = 1;
+    e->apu.noise.timer_value = 2048;
     e->pad[0].strobe = 1;
     e->pad[1].strobe = 1;
 }
@@ -61,6 +86,10 @@ int smb_load_bytes(Smb *e, const uint8_t *rom, size_t n, const char *data_path,
         return 0;
     memset(e, 0, sizeof *e);
     boot_parts(e);
+    e->audio_sample_rate = SMB_AUDIO_HZ;
+    e->audio_fps_num = SMB_FPS_NUM;
+    e->audio_fps_den = SMB_FPS_DEN;
+    apu_set_audio_rate(e, SMB_AUDIO_HZ);
     if (data_path && !smb_copy_str(e->data_path, sizeof e->data_path, data_path)) {
         snprintf(err, err_n, "smbr: data path is too long");
         return 0;
@@ -205,9 +234,10 @@ size_t smb_audio(Smb *e, int16_t *out, size_t max_frames)
     if (n > max_frames)
         n = max_frames;
     for (i = 0; i < n; i++)
-        out[i] = (int16_t)((int16_t)e->audio[i] << 8);
+        out[i] = e->audio[i];
     e->audio_len -= (int)n;
-    memmove(e->audio, e->audio + n, (size_t)e->audio_len);
+    memmove(e->audio, e->audio + n,
+            (size_t)e->audio_len * sizeof e->audio[0]);
     return n;
 }
 

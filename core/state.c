@@ -8,7 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define SMB_STATE_VERSION 1u
+#define SMB_STATE_VERSION 2u
 
 static uint32_t crc32(const void *data, size_t n)
 {
