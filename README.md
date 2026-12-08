@@ -7,11 +7,19 @@ The frame logic, picture unit and audio unit are a port of
 [SuperMarioBros-C](https://github.com/MitchellSternke/SuperMarioBros-C)
 by Mitchell Sternke. That project has no license. The port was requested
 for this repo. Tables, tiles and level bytes are not in the source: they
-are read from your ROM at runtime.
+come from your own ROM, which the build bakes into the binaries.
 
 The module does not open a window and does not link raylib. NSO supplies
 the raylib calls. Files are written only under the data directory NSO
-passes (`saves/nes/smb/`).
+passes (`saves/nes/smbr/`).
+
+## No binary releases
+
+smbr has no public binary releases and never will. Every binary it builds
+(`build/libsmbrmod.so` and `./smbr`) contains the ROM, so it must stay on
+the machine that built it and must not be uploaded or shared. NSO builds the
+module locally from the user's own ROM in its PC Ports tab; `./smbr` is only
+a local test player.
 
 ## Build
 
